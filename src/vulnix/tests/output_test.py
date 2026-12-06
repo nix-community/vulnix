@@ -238,6 +238,94 @@ https://nvd.nist.gov/vuln/detail/CVE-2018-0006     5.0!!
     )
 
 
+@pytest.fixture(name="scored_items")
+def fixture_scored_items():
+    return [
+        Filtered(Derive(name="low-1"), {V("CVE-2018-0010", cvssv3=6.9)}),
+        Filtered(
+            Derive(name="mixed-2"),
+            {
+                V("CVE-2018-0011", cvssv3=4.3),
+                V("CVE-2018-0012", cvssv3=7.0),
+                V("CVE-2018-0013"),  # no CVSS v3 score
+            },
+        ),
+    ]
+
+
+def test_min_cvss_text(scored_items, capsys):
+    kev = FakeKEV({})
+    assert output(scored_items, kev, min_cvss=7.0) == 2
+    assert (
+        capsys.readouterr().out
+        == """\
+1 derivations with active advisories
+1 derivations left out due to --min-cvss
+
+------------------------------------------------------------------------
+mixed-2
+
+CVE                                                CVSSv3
+https://nvd.nist.gov/vuln/detail/CVE-2018-0012     7.0
+https://nvd.nist.gov/vuln/detail/CVE-2018-0013
+"""
+    )
+    # the passed items are not modified
+    assert len(scored_items[1].report) == 3
+
+
+def test_min_cvss_json(scored_items, capsys):
+    kev = FakeKEV({})
+    assert output(scored_items, kev, json_output=True, min_cvss=7.0) == 2
+    assert json.loads(capsys.readouterr().out) == [
+        {
+            "affected_by": ["CVE-2018-0012", "CVE-2018-0013"],
+            "cvssv3_basescore": {"CVE-2018-0012": 7.0},
+            "derivation": None,
+            "description": {},
+            "known_exploited": [],
+            "known_exploited_due_date": {},
+            "name": "mixed-2",
+            "pname": "mixed",
+            "version": "2",
+            "whitelisted": [],
+        }
+    ]
+
+
+def test_min_cvss_nothing_left(scored_items, capsys):
+    kev = FakeKEV({})
+    assert output(scored_items, kev, min_cvss=10.0) == 2  # unscored CVE stays
+    capsys.readouterr()
+    assert output(scored_items[:1], kev, min_cvss=7.0) == 0
+    assert capsys.readouterr().out == "1 derivations left out due to --min-cvss\n"
+    assert output(scored_items[:1], kev, json_output=True, min_cvss=7.0) == 0
+    assert json.loads(capsys.readouterr().out) == []
+
+
+def test_min_cvss_whitelisted(scored_items, capsys):
+    kev = FakeKEV({})
+    scored_items[0].add(WhitelistRule(pname="low"))
+    scored_items[1].add(WhitelistRule(cve={"CVE-2018-0012", "CVE-2018-0013"}))
+    # without threshold: CVE-2018-0011 is still reported
+    assert output(scored_items, kev) == 2
+    # with threshold: only whitelisted CVEs at or above 7.0 (or unscored) remain
+    assert output(scored_items, kev, min_cvss=7.0) == 0
+    assert output(scored_items, kev, show_whitelisted=True, min_cvss=7.0) == 1
+    capsys.readouterr()
+    rc = output(
+        scored_items, kev, json_output=True, show_whitelisted=True, min_cvss=7.0
+    )
+    assert rc == 1
+    out = json.loads(capsys.readouterr().out)
+    assert [(d["name"], d["affected_by"], d["whitelisted"]) for d in out] == [
+        ("mixed-2", [], ["CVE-2018-0012", "CVE-2018-0013"])
+    ]
+    # whitelisted CVEs below the threshold do not count either
+    assert output(scored_items[:1], kev, show_whitelisted=True, min_cvss=7.0) == 0
+    capsys.readouterr()
+
+
 def test_output_json_kev(deriv2, capsys):
     kev = FakeKEV({"CVE-2018-0006": "2020-01-02"})
     output_json([Filtered(*deriv2)], kev)

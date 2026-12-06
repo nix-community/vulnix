@@ -96,6 +96,15 @@ should not be reported.
   Shows whitelisted results in addition to regular (non-whitelisted)
   results.
 
+* `--min-cvss`=<SCORE>:
+  Only reports CVEs with a CVSS v3 base score of at least <SCORE> (0 to 10),
+  e.g. `--min-cvss 7` for HIGH and CRITICAL findings. CVEs without a CVSS v3
+  score are always reported since their severity is unknown. Whitelists are
+  applied first; the threshold then applies to reported and whitelisted CVEs
+  alike, in the text output, the JSON output and the exit status. Derivations
+  without any remaining CVE are left out. Cannot be combined with
+  `--write-whitelist`.
+
 * `-v`, `--verbose`:
   Prints additional pieces of information on _stderr_. This includes NVD
   updates, derivation paths and clickable links to CVE advisories. May be given
@@ -121,6 +130,8 @@ condition.
 
 Note that exit status 1 may never occur if the `--show-whitelisted` option is
 not given.
+
+With `--min-cvss`, only CVEs that pass the threshold are taken into account.
 
 
 ## ENVIRONMENT

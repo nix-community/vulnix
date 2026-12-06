@@ -1,3 +1,4 @@
+import copy
 import functools
 import json
 from operator import attrgetter
@@ -96,7 +97,40 @@ class Filtered:
                     click.secho("* " + comment, fg="blue", dim=wl)
 
 
-def output_text(vulns, kev, show_whitelisted=False, show_description=False):
+def passes_min_cvss(v, min_cvss):
+    """Does `v` pass the `--min-cvss` threshold?
+
+    CVEs without a CVSS v3 base score (stored as 0.0) always pass: their
+    severity is unknown, so the threshold must not hide them.
+    """
+    return not v.cvssv3 or v.cvssv3 >= min_cvss
+
+
+def filter_min_cvss(items, min_cvss):
+    """Drops CVEs scoring below `min_cvss` from reported and whitelisted CVEs.
+
+    Returns new `Filtered` items (the passed ones are left untouched) and
+    the number of derivations which have been left out because none of
+    their CVEs passes the threshold.
+    """
+    res = []
+    for i in items:
+        f = copy.copy(i)
+        f.report = {v for v in i.report if passes_min_cvss(v, min_cvss)}
+        f.masked = {v for v in i.masked if passes_min_cvss(v, min_cvss)}
+        if f.report or f.masked:
+            res.append(f)
+    return res, len(items) - len(res)
+
+
+def echo_below_min_cvss(count):
+    if count:
+        click.secho(f"{count} derivations left out due to --min-cvss", fg="blue")
+
+
+def output_text(
+    vulns, kev, show_whitelisted=False, show_description=False, below_min_cvss=0
+):
     report = [v for v in vulns if v.report]
     wl = [v for v in vulns if not v.report]
 
@@ -106,13 +140,15 @@ def output_text(vulns, kev, show_whitelisted=False, show_description=False):
                 f"Nothing to show, but {len(wl)} left out due to whitelisting",
                 fg="blue",
             )
-        else:
+        elif not below_min_cvss:
             click.secho("Found no advisories. Excellent!", fg="green")
+        echo_below_min_cvss(below_min_cvss)
         return
 
     click.secho(f"{len(report)} derivations with active advisories", fg="red")
     if wl and not show_whitelisted:
         click.secho(f"{len(wl)} derivations left out due to whitelisting", fg="blue")
+    echo_below_min_cvss(below_min_cvss)
 
     for i in sorted(report, key=attrgetter("derivation")):
         i.print(kev, show_whitelisted, show_description)
@@ -162,12 +198,27 @@ def output_json(items, kev, show_whitelisted=False):
 
 
 def output(
-    items, kev, json_output=False, show_whitelisted=False, show_description=False
+    items,
+    kev,
+    json_output=False,
+    show_whitelisted=False,
+    show_description=False,
+    min_cvss=None,
 ):
+    """Prints `items` and returns the exit status.
+
+    If `min_cvss` is given, CVEs with a lower CVSS v3 base score are
+    dropped first, so that the text output, the JSON output and the exit
+    status all reflect the same CVEs.
+    """
+    # pylint: disable=too-many-arguments,too-many-positional-arguments
+    below_min_cvss = 0
+    if min_cvss is not None:
+        items, below_min_cvss = filter_min_cvss(items, min_cvss)
     if json_output:
         output_json(items, kev, show_whitelisted)
     else:
-        output_text(items, kev, show_whitelisted, show_description)
+        output_text(items, kev, show_whitelisted, show_description, below_min_cvss)
     if any(i.report for i in items):
         return 2
     if show_whitelisted and any(i.masked for i in items):

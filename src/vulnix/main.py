@@ -19,6 +19,7 @@ See vulnix --help for a full list of options.
 
 import importlib.metadata
 import logging
+import math
 import os.path as p
 import sys
 
@@ -160,6 +161,13 @@ def run(nvd, store):
     "-s", "--show-whitelisted", is_flag=True, help="Shows whitelisted items as well"
 )
 @click.option(
+    "--min-cvss",
+    type=click.FloatRange(0, 10),
+    metavar="SCORE",
+    help="Only report CVEs with a CVSS v3 base score of at least SCORE. "
+    "CVEs without a CVSS v3 score are always reported.",
+)
+@click.option(
     "-D",
     "--show-description",
     is_flag=True,
@@ -196,6 +204,7 @@ def main(
     version,
     json,
     show_whitelisted,
+    min_cvss,
     show_description,
     default_whitelist,
     notfixed,
@@ -226,6 +235,18 @@ def main(
 
     if closure:
         requisites = False
+
+    if min_cvss is not None and math.isnan(min_cvss):
+        # click.FloatRange lets NaN through, which would hide all scored CVEs
+        raise click.BadParameter(
+            "nan is not in the range 0<=x<=10.", param_hint="'--min-cvss'"
+        )
+
+    if min_cvss is not None and write_whitelist:
+        raise click.UsageError(
+            "--min-cvss cannot be combined with --write-whitelist: the written "
+            "whitelist would not match the reported CVEs."
+        )
 
     if not (gc_roots or system or profile or path or from_file):
         howto()
@@ -269,6 +290,7 @@ def main(
                 json,
                 show_whitelisted,
                 show_description,
+                min_cvss=min_cvss,
             )
             if write_whitelist:
                 for i in filtered_items:
