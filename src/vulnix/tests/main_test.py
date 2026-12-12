@@ -71,11 +71,24 @@ def test_min_cvss(tmp_path):
 
 
 @pytest.mark.usefixtures("fake_scan")
-@pytest.mark.parametrize("score", ["-1", "10.1", "nan"])
+@pytest.mark.parametrize("score", ["-1", "10.1", "nan", "inf", "-inf"])
 def test_min_cvss_range(tmp_path, score):
     result = CliRunner().invoke(main, ["--min-cvss", score, str(tmp_path)])
     assert result.exit_code == 2
     assert "Invalid value for '--min-cvss'" in result.output
+
+
+@pytest.mark.parametrize("score", ["-1", "nan"])
+def test_min_cvss_range_checked_before_version(score):
+    result = CliRunner().invoke(main, ["--version", "--min-cvss", score])
+    assert result.exit_code == 2
+    assert "Invalid value for '--min-cvss'" in result.output
+
+
+@pytest.mark.parametrize("score", ["0", "10"])
+def test_min_cvss_range_bounds(score):
+    result = CliRunner().invoke(main, ["--version", "--min-cvss", score])
+    assert result.exit_code == 0
 
 
 @pytest.mark.usefixtures("fake_scan")
@@ -86,3 +99,18 @@ def test_min_cvss_conflicts_with_write_whitelist(tmp_path):
     )
     assert result.exit_code == 2
     assert "--min-cvss cannot be combined with --write-whitelist" in result.output
+    assert not wl.exists()
+
+
+def test_write_whitelist_unwritable(tmp_path):
+    result = CliRunner().invoke(main, ["--write-whitelist", str(tmp_path), "."])
+    assert result.exit_code == 2
+    assert "Invalid value for '-W' / '--write-whitelist'" in result.output
+
+
+@pytest.mark.usefixtures("fake_scan")
+def test_write_whitelist(tmp_path):
+    wl = tmp_path / "wl.toml"
+    result = CliRunner().invoke(main, ["--write-whitelist", str(wl), str(tmp_path)])
+    assert result.exit_code == 2
+    assert "low-1" in wl.read_text()

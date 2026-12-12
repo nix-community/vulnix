@@ -109,6 +109,10 @@ def passes_min_cvss(v, min_cvss):
 def filter_min_cvss(items, min_cvss):
     """Drops CVEs scoring below `min_cvss` from reported and whitelisted CVEs.
 
+    Whitelist rules are kept only if they still match a remaining masked
+    CVE, so that their issue URLs and comments do not show up for CVEs they
+    do not cover.
+
     Returns new `Filtered` items (the passed ones are left untouched) and
     the number of derivations which have been left out because none of
     their CVEs passes the threshold.
@@ -118,6 +122,9 @@ def filter_min_cvss(items, min_cvss):
         f = copy.copy(i)
         f.report = {v for v in i.report if passes_min_cvss(v, min_cvss)}
         f.masked = {v for v in i.masked if passes_min_cvss(v, min_cvss)}
+        masked_ids = {v.cve_id for v in f.masked}
+        f.rules = [r for r in i.rules if (r.cve & masked_ids if r.cve else f.masked)]
+        f.until = min((r.until for r in f.rules if r.until), default=None)
         if f.report or f.masked:
             res.append(f)
     return res, len(items) - len(res)
