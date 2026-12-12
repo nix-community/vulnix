@@ -15,9 +15,13 @@ from vulnix.output import Filtered
 _log = logging.getLogger(__name__)
 
 
-# brackets must be followed/preceded immediately by quotation marks
-RE_INV_SECT_START = re.compile(r'^\s*\[[^"a-zA-Z]', re.MULTILINE)
-RE_INV_SECT_END = re.compile(r'^\s*\[[^\]]*[^"a-zA-Z0-9]\]$', re.MULTILINE)
+# brackets must be followed/preceded immediately by quotation marks, both in
+# table headers `["..."]` and in array-of-tables headers `[["..."]]`
+RE_INV_SECT_START = re.compile(r'^\s*(?:\[(?!\[)|\[\[)[^"a-zA-Z]', re.MULTILINE)
+RE_INV_SECT_END = re.compile(
+    r'^\s*(?:\[(?!\[)[^\]]*[^"a-zA-Z0-9]\]|\[\[[^\]]*[^"a-zA-Z0-9]\]\])$',
+    re.MULTILINE,
+)
 
 
 def check_section_header(content):
@@ -32,10 +36,12 @@ def check_section_header(content):
 def read_toml(content):
     check_section_header(content)
     for k, v in toml.loads(content, collections.OrderedDict).items():
-        if len(v.values()) and isinstance(list(v.values())[0], dict):
-            raise RuntimeError("malformed section header -- forgot quotes?", k)
-        pname, version = split_name(k)
-        yield WhitelistRule(pname=pname, version=version, **v)
+        # `[["pkg"]]` (array of tables) gives several rules for one package
+        for table in v if isinstance(v, list) else [v]:
+            if len(table.values()) and isinstance(list(table.values())[0], dict):
+                raise RuntimeError("malformed section header -- forgot quotes?", k)
+            pname, version = split_name(k)
+            yield WhitelistRule(pname=pname, version=version, **table)
 
 
 def read_yaml(content):
@@ -204,21 +210,24 @@ class Whitelist:
     @classmethod
     def _parse_cfg(cls, content, filename):
         if filename.endswith(".toml"):
-            gen = read_toml(content)
+            reader = read_toml
         elif filename.endswith(".yaml"):
-            gen = read_yaml(content)
+            reader = read_yaml
         elif cls.TOML_SECTION_START.search(content):
-            gen = read_toml(content)
+            reader = read_toml
         elif cls.YAML_SECTION_START.search(content):
-            gen = read_yaml(content)
+            reader = read_yaml
         else:
             raise RuntimeError("cannot detect whitelist format")
 
         self = cls()
-        for rule in gen:
+        # TOML only repeats a header with `[["pkg"]]`: merge those rules. YAML
+        # keeps its previous behaviour where the last entry for a name wins.
+        add = self.update if reader is read_toml else self.insert
+        for rule in reader(content):
             if not self.SECTION_FORMAT.match(rule.pname):
                 raise RuntimeError("invalid package selector", rule.pname)
-            self.insert(rule)
+            add(rule)
         return self
 
     def dump(self):

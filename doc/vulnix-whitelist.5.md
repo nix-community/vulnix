@@ -34,6 +34,10 @@ Each rule is started by a TOML section header. The following forms are allowed:
   Matches arbitrary derivations that are not covered by a more specific rule.
   Note that the `cve` field must be specified in this case.
 
+Each of these headers may also be written as a TOML array of tables, for
+example `[["`<PROGRAM>`"]]`, to give several rules for the same derivation.
+They are merged into one rule as described under NOTES.
+
 Each rule is optionally followed by the following fields:
 
 * `cve = ["`<CVEID>`",` _..._`]`:
@@ -75,6 +79,12 @@ rules apply:
 * CVE lists are concatenated and duplicates are removed.
 
 * Comments and issue URLs are converted to lists and concatenated.
+
+* If any of the merged rules has an `until` date, the latest one applies to the
+  merged rule.
+
+* If only some of the merged rules list CVEs, the merged rule matches only the
+  listed CVEs.
 
 ## EXAMPLES
 

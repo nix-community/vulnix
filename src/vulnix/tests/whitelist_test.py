@@ -312,3 +312,56 @@ comment = "section headers consisting only of alphanum chars are ok"
 """
         )
     )
+
+
+def test_toml_array_of_tables():
+    wl = Whitelist.load(
+        io.StringIO(
+            """\
+[["libxslt-2.0"]]
+cve = ["CVE-2015-9019"]
+comment = "first rule"
+
+[["libxslt-2.0"]]
+cve = ["CVE-2017-2477"]
+comment = "second rule"
+issue_url = "https://github.com/NixOS/nixpkgs/issues/30959"
+
+[[systemd]]
+comment = "alphanumeric headers are ok here too"
+"""
+        )
+    )
+    assert len(wl) == 2
+    libxslt = wl["libxslt-2.0"]
+    assert libxslt.cve == {"CVE-2015-9019", "CVE-2017-2477"}
+    assert libxslt.comment == ["first rule", "second rule"]
+    assert libxslt.issue_url == {"https://github.com/NixOS/nixpkgs/issues/30959"}
+    f = wl.find(Derive(name="libxslt-2.0"), {V("CVE-2015-9019"), V("CVE-2017-2477")})
+    assert f.report == set()
+
+
+def test_toml_array_of_tables_header_unexpected_space():
+    with pytest.raises(RuntimeError):
+        Whitelist.load(
+            io.StringIO(
+                """
+[[ "broken-section-1.1" ]]
+comment = "whitespace confuses TOML parser"
+"""
+            )
+        )
+
+
+def test_yaml_repeated_name_last_wins():
+    wl = Whitelist.load(
+        io.StringIO(
+            """\
+- name: libxslt-2.0
+  cve: [CVE-2015-9019]
+- name: libxslt-2.0
+  cve: [CVE-2017-2477]
+"""
+        )
+    )
+    assert wl["libxslt-2.0"].cve == {"CVE-2017-2477"}
