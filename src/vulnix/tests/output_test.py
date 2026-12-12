@@ -326,6 +326,53 @@ def test_min_cvss_whitelisted(scored_items, capsys):
     capsys.readouterr()
 
 
+def test_min_cvss_drops_rules_of_dropped_cves(scored_items, capsys):
+    kev = FakeKEV({})
+    item = scored_items[1]
+    item.add(
+        WhitelistRule(
+            pname="mixed",
+            cve={"CVE-2018-0011"},
+            issue_url="https://tracker/11",
+            comment="low severity",
+        )
+    )
+    # CVE-2018-0011 is whitelisted but below the threshold: its rule must not
+    # be shown under the CVEs which are still reported
+    assert output([item], kev, show_whitelisted=True, min_cvss=7.0) == 2
+    out = capsys.readouterr().out
+    assert "CVE-2018-0011" not in out
+    assert "https://tracker/11" not in out
+    assert "low severity" not in out
+    # a rule which still matches a whitelisted CVE is kept
+    item.add(
+        WhitelistRule(
+            pname="mixed",
+            cve={"CVE-2018-0012"},
+            issue_url="https://tracker/12",
+            comment="mitigated",
+        )
+    )
+    assert output([item], kev, show_whitelisted=True, min_cvss=7.0) == 2
+    out = capsys.readouterr().out
+    assert "https://tracker/12" in out
+    assert "mitigated" in out
+    assert "https://tracker/11" not in out
+    assert "low severity" not in out
+    # the passed item keeps all of its rules
+    assert len(item.rules) == 2
+
+
+def test_min_cvss_package_rule_needs_masked_cves(capsys):
+    kev = FakeKEV({})
+    item = Filtered(Derive(name="low-1"), {V("CVE-2018-0010", cvssv3=6.9)})
+    item.add(WhitelistRule(pname="low", comment="whole package"))
+    assert output([item], kev, show_whitelisted=True, min_cvss=7.0) == 0
+    assert "whole package" not in capsys.readouterr().out
+    assert output([item], kev, show_whitelisted=True, min_cvss=6.0) == 1
+    assert "whole package" in capsys.readouterr().out
+
+
 def test_output_json_kev(deriv2, capsys):
     kev = FakeKEV({"CVE-2018-0006": "2020-01-02"})
     output_json([Filtered(*deriv2)], kev)

@@ -19,7 +19,6 @@ See vulnix --help for a full list of options.
 
 import importlib.metadata
 import logging
-import math
 import os.path as p
 import sys
 
@@ -76,6 +75,13 @@ def run(nvd, store):
     return affected
 
 
+def check_min_cvss(_ctx, _param, value):
+    """Accepts a CVSS score in 0..10 (rejects nan and infinities, too)."""
+    if value is not None and not 0 <= value <= 10:
+        raise click.BadParameter(f"{value} is not in the range 0<=x<=10.")
+    return value
+
+
 @click.command("vulnix")
 # what to scan
 @click.option(
@@ -113,7 +119,7 @@ def run(nvd, store):
 @click.option(
     "-W",
     "--write-whitelist",
-    type=click.File(mode="a"),
+    type=click.File(mode="a", lazy=True),
     help="Write TOML whitelist containing current matches.",
 )
 @click.option(
@@ -162,7 +168,8 @@ def run(nvd, store):
 )
 @click.option(
     "--min-cvss",
-    type=click.FloatRange(0, 10),
+    type=float,
+    callback=check_min_cvss,
     metavar="SCORE",
     help="Only report CVEs with a CVSS v3 base score of at least SCORE. "
     "CVEs without a CVSS v3 score are always reported.",
@@ -236,12 +243,6 @@ def main(
     if closure:
         requisites = False
 
-    if min_cvss is not None and math.isnan(min_cvss):
-        # click.FloatRange lets NaN through, which would hide all scored CVEs
-        raise click.BadParameter(
-            "nan is not in the range 0<=x<=10.", param_hint="'--min-cvss'"
-        )
-
     if min_cvss is not None and write_whitelist:
         raise click.UsageError(
             "--min-cvss cannot be combined with --write-whitelist: the written "
@@ -251,6 +252,16 @@ def main(
     if not (gc_roots or system or profile or path or from_file):
         howto()
         sys.exit(3)
+
+    if write_whitelist:
+        # opened lazily, so that no file is left behind on the usage errors
+        # above; fail here (before scanning) if it cannot be written
+        try:
+            write_whitelist.open()
+        except click.FileError as e:
+            raise click.BadParameter(
+                e.format_message(), param_hint="'-W' / '--write-whitelist'"
+            ) from e
 
     init_logging(verbose)
 
