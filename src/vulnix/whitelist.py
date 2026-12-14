@@ -33,21 +33,50 @@ def check_section_header(content):
         )
 
 
+def is_rule_table(table):
+    """Is `table` the body of a single rule?
+
+    An unquoted header with a dot (e.g. `[[python3.11]]`) or a value that is
+    itself a table makes `toml` return nested tables instead.
+    """
+    if not isinstance(table, dict):
+        return False
+    for val in table.values():
+        if isinstance(val, dict):
+            return False
+        if isinstance(val, list) and any(isinstance(i, dict) for i in val):
+            return False
+    return True
+
+
 def read_toml(content):
+    """Yields `(rule, from_array)` pairs.
+
+    `from_array` is true for rules given as an array of tables (`[["pkg"]]`),
+    which may give several rules for the same package.
+    """
     check_section_header(content)
-    for k, v in toml.loads(content, collections.OrderedDict).items():
-        # `[["pkg"]]` (array of tables) gives several rules for one package
-        for table in v if isinstance(v, list) else [v]:
-            if len(table.values()) and isinstance(list(table.values())[0], dict):
+    try:
+        doc = toml.loads(content, collections.OrderedDict)
+    except AttributeError as e:
+        # toml 0.10.2 fails like this on `["pkg"]` followed by `[["pkg"]]`
+        raise RuntimeError(
+            "failed to parse TOML (table and array of tables headers for the "
+            f"same package?): {e}"
+        ) from e
+    for k, v in doc.items():
+        from_array = isinstance(v, list)
+        for table in v if from_array else [v]:
+            if not is_rule_table(table):
                 raise RuntimeError("malformed section header -- forgot quotes?", k)
             pname, version = split_name(k)
-            yield WhitelistRule(pname=pname, version=version, **table)
+            yield WhitelistRule(pname=pname, version=version, **table), from_array
 
 
 def read_yaml(content):
     for item in yaml.safe_load(content):
         pname = item.pop("name", None)
-        yield WhitelistRule(pname=pname, **item)
+        yield WhitelistRule(pname=pname, **item), False
 
 
 def dump_multivalued(val):
@@ -172,7 +201,10 @@ class Whitelist:
     """
 
     def __init__(self):
+        # package selector -> list of rules
         self.entries = collections.OrderedDict()
+        # selectors given as an array of tables: their rules stay separate
+        self.arrays = set()
 
     def __len__(self):
         return len(self.entries)
@@ -221,43 +253,42 @@ class Whitelist:
             raise RuntimeError("cannot detect whitelist format")
 
         self = cls()
-        # TOML only repeats a header with `[["pkg"]]`: merge those rules. YAML
-        # keeps its previous behaviour where the last entry for a name wins.
-        add = self.update if reader is read_toml else self.insert
-        for rule in reader(content):
+        for rule, from_array in reader(content):
             if not self.SECTION_FORMAT.match(rule.pname):
                 raise RuntimeError("invalid package selector", rule.pname)
-            add(rule)
+            if from_array:
+                self.append(rule)
+            else:
+                self.insert(rule)
         return self
 
     def dump(self):
-        """Serializes whitelist into dict."""
+        """Serializes whitelist into dict.
+
+        Rules given as an array of tables are written as one again.
+        """
         res = collections.OrderedDict()
-        for k, v in self.entries.items():
+        for k, rules in self.entries.items():
             _log.debug("Creating WL entry for %s", k)
-            entry = v.dump()
-            if entry is not None:
-                res[k] = entry
+            dumped = [d for d in (rule.dump() for rule in rules) if d is not None]
+            if not dumped:
+                continue
+            if k in self.arrays:
+                res[k] = dumped
+            else:
+                (res[k],) = dumped
         return res
 
     def candidates(self, pname, version):
         """Matching rules in order of decreasing specificity."""
-        try:
-            yield self.entries[f"{pname}-{version}"]
-        except KeyError:
-            pass
-        try:
-            yield self.entries[pname]
-        except KeyError:
-            pass
-        try:
-            yield self.entries["*"]
-        except KeyError:
-            pass
+        for key in (f"{pname}-{version}", pname, "*"):
+            yield from self.entries.get(key, [])
 
     def find(self, derivation, vulns):
         """Compiles all matching rules into a `Filtered` object."""
-        f = Filtered(derivation, vulns)
+        # `Filtered` takes matching CVEs out of `report`: check each rule
+        # against all CVEs, not just the ones earlier rules left over.
+        f = Filtered(derivation, set(vulns))
         for cand in self.candidates(derivation.pname, derivation.version):
             if cand.covers(derivation, vulns):
                 f.add(cand)
@@ -267,24 +298,45 @@ class Whitelist:
         return [self.find(deriv, vulns) for (deriv, vulns) in affected.items()]
 
     def insert(self, rule):
-        self.entries[rule.name] = rule
+        """Makes `rule` the only rule for its package (last one wins)."""
+        self.entries[rule.name] = [rule]
+        self.arrays.discard(rule.name)
+
+    def append(self, rule):
+        """Adds `rule` as a separate rule next to existing ones."""
+        self.entries.setdefault(rule.name, []).append(rule)
+        self.arrays.add(rule.name)
 
     def update(self, rule):
+        """Merges `rule` into the existing rule for its package.
+
+        Rules given as an array of tables are kept separate, so `rule` is
+        added next to them instead.
+        """
         name = rule.name
-        if name in self.entries:
-            self.entries[name].update(rule)
+        if name in self.arrays:
+            self.append(rule)
+        elif name in self.entries:
+            self.entries[name][0].update(rule)
         else:
-            self.entries[name] = rule
+            self.entries[name] = [rule]
 
     def merge(self, other):
-        for rule in other.entries.values():
-            self.update(rule)
+        for name, rules in other.entries.items():
+            if name in other.arrays:
+                for rule in rules:
+                    self.append(rule)
+            else:
+                self.update(rules[0])
 
     def add_from(self, filtered_item):
-        self.update(
-            WhitelistRule(
-                pname=filtered_item.derivation.pname,
-                version=filtered_item.derivation.version,
-                cve={i.cve_id for i in filtered_item.report},
-            )
+        rule = WhitelistRule(
+            pname=filtered_item.derivation.pname,
+            version=filtered_item.derivation.version,
+            cve={i.cve_id for i in filtered_item.report},
         )
+        if not rule.cve and rule.name in self.entries:
+            # Nothing to merge, and a separate rule without CVEs would
+            # whitelist every CVE of the package.
+            return
+        self.update(rule)

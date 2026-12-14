@@ -36,7 +36,8 @@ Each rule is started by a TOML section header. The following forms are allowed:
 
 Each of these headers may also be written as a TOML array of tables, for
 example `[["`<PROGRAM>`"]]`, to give several rules for the same derivation.
-They are merged into one rule as described under NOTES.
+Each of these rules applies on its own, with its own fields. A header cannot
+be written both ways in the same file.
 
 Each rule is optionally followed by the following fields:
 
@@ -85,6 +86,9 @@ rules apply:
 
 * If only some of the merged rules list CVEs, the merged rule matches only the
   listed CVEs.
+
+* Rules given as an array of tables are not merged: they are kept next to the
+  other rules for the same header.
 
 ## EXAMPLES
 

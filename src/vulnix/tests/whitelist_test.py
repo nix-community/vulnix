@@ -12,22 +12,28 @@ from vulnix.whitelist import Whitelist, WhitelistRule
 V = Vulnerability
 
 
+def only(rules):
+    """The single rule of a package selector."""
+    (rule,) = rules
+    return rule
+
+
 @freezegun.freeze_time("2018-02-28")
 def check_whitelist_entries(wl):
     assert len(wl) == 6
 
-    entry = wl["*"]
+    entry = only(wl["*"])
     assert entry.cve == {"CVE-2015-2504", "CVE-2015-7696"}
     assert entry.issue_url == set()
     assert entry.comment == []
     assert not hasattr(entry, "status")
 
-    assert wl["libxslt"].comment == ["broken, won't fix"]
-    assert wl["libxslt-2.0"].until == datetime.date(2018, 3, 1)
-    assert wl["unzip"].cve == {"CVE-2015-7696"}
-    assert wl["audiofile-0.3.2"] is not None
+    assert only(wl["libxslt"]).comment == ["broken, won't fix"]
+    assert only(wl["libxslt-2.0"]).until == datetime.date(2018, 3, 1)
+    assert only(wl["unzip"]).cve == {"CVE-2015-7696"}
+    assert only(wl["audiofile-0.3.2"]) is not None
 
-    entry = wl["audiofile-0.3.6"]
+    entry = only(wl["audiofile-0.3.6"])
     assert entry.issue_url == {"https://fb.flyingcircus.io/f/cases/26909/"}
     assert entry.cve == {"CVE-2017-6827", "CVE-2017-6834", "CVE-2017-6828"}
 
@@ -48,7 +54,7 @@ def test_neither_name_nor_cve():
 def test_parse_until():
     wl = Whitelist.load(io.StringIO('["libarchive"]\nuntil = "2019-03-10"\n'))
     assert len(wl.entries) == 1
-    assert wl.entries["libarchive"].until == datetime.date(2019, 3, 10)
+    assert only(wl.entries["libarchive"]).until == datetime.date(2019, 3, 10)
 
 
 def test_match_pname_version():
@@ -137,11 +143,11 @@ cve = ["CVE-2017-10790"]
     whitelist.merge(new)
     assert len(whitelist) == 7
 
-    libxslt = whitelist["libxslt-2.0"]
+    libxslt = only(whitelist["libxslt-2.0"])
     assert libxslt.until == datetime.date(2018, 3, 1)
     assert libxslt.comment == ["latest date wins"]
 
-    audiofile = whitelist["audiofile-0.3.6"]
+    audiofile = only(whitelist["audiofile-0.3.6"])
     assert audiofile.cve == {
         "CVE-2017-6827",
         "CVE-2017-6834",
@@ -157,7 +163,7 @@ cve = ["CVE-2017-10790"]
         "https://github.com/NixOS/nixpkgs/issues/30959",
     }
 
-    libtasn1 = whitelist["libtasn1-4.12"]
+    libtasn1 = only(whitelist["libtasn1-4.12"])
     assert libtasn1.cve == {"CVE-2017-10790"}
 
 
@@ -188,8 +194,8 @@ until = "2018-04-01"
         )
     )
     whitelist.merge(new)
-    assert whitelist["libxslt-2.0"].until == datetime.date(2018, 3, 2)
-    assert whitelist["audiofile-0.3.2"].until == datetime.date(2018, 4, 1)
+    assert only(whitelist["libxslt-2.0"]).until == datetime.date(2018, 3, 2)
+    assert only(whitelist["audiofile-0.3.2"]).until == datetime.date(2018, 4, 1)
 
 
 @freezegun.freeze_time("2018-02-28")
@@ -314,10 +320,7 @@ comment = "section headers consisting only of alphanum chars are ok"
     )
 
 
-def test_toml_array_of_tables():
-    wl = Whitelist.load(
-        io.StringIO(
-            """\
+TWO_LIBXSLT_RULES = """\
 [["libxslt-2.0"]]
 cve = ["CVE-2015-9019"]
 comment = "first rule"
@@ -330,26 +333,171 @@ issue_url = "https://github.com/NixOS/nixpkgs/issues/30959"
 [[systemd]]
 comment = "alphanumeric headers are ok here too"
 """
+
+
+def check_two_libxslt_rules(wl):
+    assert len(wl) == 2
+    first, second = wl["libxslt-2.0"]
+    assert first.cve == {"CVE-2015-9019"}
+    assert first.comment == ["first rule"]
+    assert first.issue_url == set()
+    assert second.cve == {"CVE-2017-2477"}
+    assert second.comment == ["second rule"]
+    assert second.issue_url == {"https://github.com/NixOS/nixpkgs/issues/30959"}
+    assert only(wl["systemd"]).cve == set()
+
+    d = Derive(name="libxslt-2.0")
+    f = wl.find(d, {V("CVE-2015-9019"), V("CVE-2017-2477")})
+    assert f.report == set()
+    assert f.rules == [first, second]
+    # comments and issue URLs stay with the rule that matched
+    f = wl.find(d, {V("CVE-2015-9019")})
+    assert f.rules == [first]
+    f = wl.find(d, {V("CVE-2017-2477"), V("CVE-2019-13118")})
+    assert f.rules == [second]
+    assert f.report == {V("CVE-2019-13118")}
+
+
+def test_toml_array_of_tables():
+    check_two_libxslt_rules(Whitelist.load(io.StringIO(TWO_LIBXSLT_RULES)))
+
+
+def test_toml_array_of_tables_through_merge():
+    # main.py loads every whitelist with `merge()`, even a single one
+    wl = Whitelist()
+    wl.merge(Whitelist.load(io.StringIO(TWO_LIBXSLT_RULES)))
+    check_two_libxslt_rules(wl)
+
+
+def test_toml_array_of_tables_merge_with_plain_table():
+    wl = Whitelist.load(
+        io.StringIO('["libxslt-2.0"]\ncve = ["CVE-2019-13118"]\nuntil = "2018-03-01"\n')
+    )
+    wl.merge(Whitelist.load(io.StringIO(TWO_LIBXSLT_RULES)))
+    wl.merge(Whitelist.load(io.StringIO('["libxslt-2.0"]\ncve = ["CVE-2019-0001"]\n')))
+    rules = wl["libxslt-2.0"]
+    assert [r.cve for r in rules] == [
+        {"CVE-2019-13118"},
+        {"CVE-2015-9019"},
+        {"CVE-2017-2477"},
+        {"CVE-2019-0001"},
+    ]
+    assert [r.until for r in rules] == [datetime.date(2018, 3, 1), None, None, None]
+
+
+def test_toml_array_of_tables_distinct_until():
+    wl = Whitelist.load(
+        io.StringIO(
+            """\
+[["libxslt-2.0"]]
+cve = ["CVE-2015-9019"]
+until = "2018-03-01"
+
+[["libxslt-2.0"]]
+cve = ["CVE-2017-2477"]
+
+[["libxslt-2.0"]]
+cve = ["CVE-2019-13118"]
+until = "2018-02-01"
+"""
         )
     )
-    assert len(wl) == 2
-    libxslt = wl["libxslt-2.0"]
-    assert libxslt.cve == {"CVE-2015-9019", "CVE-2017-2477"}
-    assert libxslt.comment == ["first rule", "second rule"]
-    assert libxslt.issue_url == {"https://github.com/NixOS/nixpkgs/issues/30959"}
-    f = wl.find(Derive(name="libxslt-2.0"), {V("CVE-2015-9019"), V("CVE-2017-2477")})
-    assert f.report == set()
+    d = Derive(name="libxslt-2.0")
+    vulns = {V("CVE-2015-9019"), V("CVE-2017-2477"), V("CVE-2019-13118")}
+    with freezegun.freeze_time("2018-02-28"):
+        # a later `until` does not keep the expired rule active
+        assert wl.find(d, set(vulns)).report == {V("CVE-2019-13118")}
+    with freezegun.freeze_time("2018-03-02"):
+        # a dated sibling does not make the permanent rule expire
+        assert wl.find(d, set(vulns)).report == {
+            V("CVE-2015-9019"),
+            V("CVE-2019-13118"),
+        }
 
 
-def test_toml_array_of_tables_header_unexpected_space():
+def test_toml_array_of_tables_wildcard():
+    wl = Whitelist.load(
+        io.StringIO(
+            '[["*"]]\ncve = ["CVE-2015-2504"]\n\n[["*"]]\ncve = ["CVE-2015-7696"]\n'
+        )
+    )
+    assert [r.cve for r in wl["*"]] == [{"CVE-2015-2504"}, {"CVE-2015-7696"}]
+    f = wl.find(Derive(name="unzip-6.0"), {V("CVE-2015-7696"), V("CVE-2016-2037")})
+    assert f.report == {V("CVE-2016-2037")}
+    assert f.rules == [wl["*"][1]]
     with pytest.raises(RuntimeError):
+        Whitelist.load(io.StringIO('[["*"]]\ncomment = "needs a CVE"\n'))
+
+
+@freezegun.freeze_time("2018-02-28")
+def test_toml_array_of_tables_dump_roundtrip():
+    wl = Whitelist.load(
+        io.StringIO(
+            TWO_LIBXSLT_RULES
+            + '\n[["libxslt-2.0"]]\ncve = ["CVE-2019-13118"]\nuntil = "2018-02-01"\n'
+        )
+    )
+    dumped = str(wl)
+    assert dumped.count('[["libxslt-2.0"]]') == 2
+    assert "CVE-2019-13118" not in dumped  # expired
+    check_two_libxslt_rules(Whitelist.load(io.StringIO(dumped)))
+
+
+@freezegun.freeze_time("2018-02-28")
+def test_toml_array_of_tables_add_from():
+    wl = Whitelist.load(io.StringIO(TWO_LIBXSLT_RULES))
+    d = Derive(name="libxslt-2.0")
+    wl.add_from(wl.find(d, {V("CVE-2015-9019")}))  # nothing left to add
+    assert len(wl["libxslt-2.0"]) == 2
+    wl.add_from(wl.find(d, {V("CVE-2015-9019"), V("CVE-2019-13118")}))
+    first, second, new = wl["libxslt-2.0"]
+    assert first.cve == {"CVE-2015-9019"}
+    assert second.cve == {"CVE-2017-2477"}
+    assert new.cve == {"CVE-2019-13118"}
+    assert new.comment == []
+
+
+def test_toml_plain_tables_same_selector_last_wins():
+    wl = Whitelist.load(
+        io.StringIO(
+            '["foo-1.0.drv"]\ncomment = "first"\n\n["foo-1.0"]\ncomment = "last"\n'
+        )
+    )
+    assert only(wl["foo-1.0"]).comment == ["last"]
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        '["pkg"]\ncomment = "a"\n\n[["pkg"]]\ncomment = "b"\n',
+        '[["pkg"]]\ncomment = "b"\n\n["pkg"]\ncomment = "a"\n',
+    ],
+)
+def test_toml_table_and_array_of_tables_mixed(content):
+    with pytest.raises(RuntimeError):
+        Whitelist.load(io.StringIO(content))
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        '[[libxslt-2.0]]\ncve = ["CVE-2015-9019"]\n',
+        '[[python3.11]]\ncve = ["CVE-2015-9019"]\n',
+        '["libxslt-2"]\ncomment = "ok"\n\n[[libxslt-2.0]]\ncve = ["CVE-2015-9019"]\n',
+    ],
+)
+def test_toml_array_of_tables_missing_quote(content):
+    with pytest.raises(RuntimeError, match="forgot quotes"):
+        Whitelist.load(io.StringIO(content))
+
+
+@pytest.mark.parametrize(
+    "header", ['[[ "broken-section-1.1" ]]', '[["broken-section-1.1" ]]']
+)
+def test_toml_array_of_tables_header_unexpected_space(header):
+    with pytest.raises(RuntimeError, match="section header must"):
         Whitelist.load(
-            io.StringIO(
-                """
-[[ "broken-section-1.1" ]]
-comment = "whitespace confuses TOML parser"
-"""
-            )
+            io.StringIO(f'{header}\ncomment = "whitespace confuses TOML parser"\n')
         )
 
 
@@ -364,4 +512,4 @@ def test_yaml_repeated_name_last_wins():
 """
         )
     )
-    assert wl["libxslt-2.0"].cve == {"CVE-2017-2477"}
+    assert only(wl["libxslt-2.0"]).cve == {"CVE-2017-2477"}
