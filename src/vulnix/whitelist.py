@@ -16,10 +16,11 @@ _log = logging.getLogger(__name__)
 
 
 # brackets must be followed/preceded immediately by quotation marks, both in
-# table headers `["..."]` and in array-of-tables headers `[["..."]]`
-RE_INV_SECT_START = re.compile(r'^\s*(?:\[(?!\[)|\[\[)[^"a-zA-Z]', re.MULTILINE)
+# table headers `["..."]` and in array-of-tables headers `[["..."]]`; bare keys
+# like `[7zip]` are fine too, as `toml.dumps()` writes them unquoted
+RE_INV_SECT_START = re.compile(r'^\s*(?:\[(?!\[)|\[\[)[^"a-zA-Z0-9_-]', re.MULTILINE)
 RE_INV_SECT_END = re.compile(
-    r'^\s*(?:\[(?!\[)[^\]]*[^"a-zA-Z0-9]\]|\[\[[^\]]*[^"a-zA-Z0-9]\]\])$',
+    r'^\s*(?:\[(?!\[)[^\]]*[^"a-zA-Z0-9_-]\]|\[\[[^\]]*[^"a-zA-Z0-9_-]\]\])$',
     re.MULTILINE,
 )
 
@@ -203,6 +204,8 @@ class Whitelist:
     def __init__(self):
         # package selector -> list of rules
         self.entries = collections.OrderedDict()
+        # selector -> its plain (mergeable) rule, also listed in `entries`
+        self.plain = {}
         # selectors given as an array of tables: their rules stay separate
         self.arrays = set()
 
@@ -253,9 +256,17 @@ class Whitelist:
             raise RuntimeError("cannot detect whitelist format")
 
         self = cls()
+        kinds = {}  # selector -> given as an array of tables?
         for rule, from_array in reader(content):
             if not self.SECTION_FORMAT.match(rule.pname):
                 raise RuntimeError("invalid package selector", rule.pname)
+            # `toml` catches `["pkg"]` next to `[["pkg"]]`, but not once a
+            # `.drv` suffix is stripped from one of them
+            if kinds.setdefault(rule.name, from_array) != from_array:
+                raise RuntimeError(
+                    "table and array of tables headers for the same package",
+                    rule.name,
+                )
             if from_array:
                 self.append(rule)
             else:
@@ -298,9 +309,14 @@ class Whitelist:
         return [self.find(deriv, vulns) for (deriv, vulns) in affected.items()]
 
     def insert(self, rule):
-        """Makes `rule` the only rule for its package (last one wins)."""
-        self.entries[rule.name] = [rule]
-        self.arrays.discard(rule.name)
+        """Makes `rule` the plain rule for its package (last one wins)."""
+        name = rule.name
+        rules = self.entries.setdefault(name, [])
+        if name in self.plain:
+            rules[rules.index(self.plain[name])] = rule
+        else:
+            rules.append(rule)
+        self.plain[name] = rule
 
     def append(self, rule):
         """Adds `rule` as a separate rule next to existing ones."""
@@ -308,26 +324,25 @@ class Whitelist:
         self.arrays.add(rule.name)
 
     def update(self, rule):
-        """Merges `rule` into the existing rule for its package.
+        """Merges `rule` into the plain rule for its package.
 
-        Rules given as an array of tables are kept separate, so `rule` is
-        added next to them instead.
+        Rules given as an array of tables are left alone, so plain rules
+        merge the same way wherever array rules come in between.
         """
         name = rule.name
-        if name in self.arrays:
-            self.append(rule)
-        elif name in self.entries:
-            self.entries[name][0].update(rule)
+        if name in self.plain:
+            self.plain[name].update(rule)
         else:
-            self.entries[name] = [rule]
+            self.entries.setdefault(name, []).append(rule)
+            self.plain[name] = rule
 
     def merge(self, other):
         for name, rules in other.entries.items():
-            if name in other.arrays:
-                for rule in rules:
+            for rule in rules:
+                if other.plain.get(name) is rule:
+                    self.update(rule)
+                else:
                     self.append(rule)
-            else:
-                self.update(rules[0])
 
     def add_from(self, filtered_item):
         rule = WhitelistRule(
@@ -339,4 +354,7 @@ class Whitelist:
             # Nothing to merge, and a separate rule without CVEs would
             # whitelist every CVE of the package.
             return
-        self.update(rule)
+        if rule.name in self.arrays:
+            self.append(rule)
+        else:
+            self.update(rule)
