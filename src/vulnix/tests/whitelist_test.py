@@ -375,14 +375,14 @@ def test_toml_array_of_tables_merge_with_plain_table():
     )
     wl.merge(Whitelist.load(io.StringIO(TWO_LIBXSLT_RULES)))
     wl.merge(Whitelist.load(io.StringIO('["libxslt-2.0"]\ncve = ["CVE-2019-0001"]\n')))
+    # the two plain rules merge, the array rules stay separate
     rules = wl["libxslt-2.0"]
     assert [r.cve for r in rules] == [
-        {"CVE-2019-13118"},
+        {"CVE-2019-13118", "CVE-2019-0001"},
         {"CVE-2015-9019"},
         {"CVE-2017-2477"},
-        {"CVE-2019-0001"},
     ]
-    assert [r.until for r in rules] == [datetime.date(2018, 3, 1), None, None, None]
+    assert [r.until for r in rules] == [datetime.date(2018, 3, 1), None, None]
 
 
 def test_toml_array_of_tables_distinct_until():
@@ -455,6 +455,86 @@ def test_toml_array_of_tables_add_from():
     assert second.cve == {"CVE-2017-2477"}
     assert new.cve == {"CVE-2019-13118"}
     assert new.comment == []
+
+
+PLAIN_NO_CVE = '["libxslt-2.0"]\ncomment = "all CVEs?"\n'
+PLAIN_CVE_1 = '["libxslt-2.0"]\ncve = ["CVE-2015-9019"]\n'
+ARRAY_CVE_2 = '[["libxslt-2.0"]]\ncve = ["CVE-2017-2477"]\n'
+
+
+@pytest.mark.parametrize(
+    "order",
+    [
+        (PLAIN_NO_CVE, PLAIN_CVE_1, ARRAY_CVE_2),
+        (ARRAY_CVE_2, PLAIN_NO_CVE, PLAIN_CVE_1),
+        (PLAIN_NO_CVE, ARRAY_CVE_2, PLAIN_CVE_1),
+    ],
+)
+def test_merge_plain_rules_independent_of_array_position(order):
+    # like `-w a -w b -w c`: the two plain rules merge in every order
+    wl = Whitelist()
+    for content in order:
+        wl.merge(Whitelist.load(io.StringIO(content)))
+    vulns = {V("CVE-2015-9019"), V("CVE-2017-2477"), V("CVE-2019-13118")}
+    f = wl.find(Derive(name="libxslt-2.0"), vulns)
+    assert f.report == {V("CVE-2019-13118")}
+    assert len(wl["libxslt-2.0"]) == 2
+
+
+@pytest.mark.parametrize("array_first", [False, True])
+@freezegun.freeze_time("2018-02-28")
+def test_merge_plain_until_independent_of_array_position(array_first):
+    expired = '["libxslt-2.0"]\ncve = ["CVE-2015-9019"]\nuntil = "2018-02-01"\n'
+    active = '["libxslt-2.0"]\ncve = ["CVE-2019-13118"]\n'
+    order = [expired, active]
+    order.insert(0 if array_first else 2, ARRAY_CVE_2)
+    wl = Whitelist()
+    for content in order:
+        wl.merge(Whitelist.load(io.StringIO(content)))
+    vulns = {V("CVE-2015-9019"), V("CVE-2017-2477"), V("CVE-2019-13118")}
+    f = wl.find(Derive(name="libxslt-2.0"), vulns)
+    # merged plain rule keeps the expired `until`, as on master
+    assert f.report == {V("CVE-2015-9019"), V("CVE-2019-13118")}
+
+
+def test_add_from_appends_next_to_plain_and_array_rules():
+    wl = Whitelist.load(io.StringIO(PLAIN_CVE_1))
+    wl.merge(Whitelist.load(io.StringIO(ARRAY_CVE_2)))
+    d = Derive(name="libxslt-2.0")
+    wl.add_from(Filtered(d, {V("CVE-2019-13118")}))
+    plain, array, new = wl["libxslt-2.0"]
+    assert plain.cve == {"CVE-2015-9019"}
+    assert array.cve == {"CVE-2017-2477"}
+    assert new.cve == {"CVE-2019-13118"}
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        '[["foo-1.0.drv"]]\ncomment = "array"\n\n["foo-1.0"]\ncomment = "plain"\n',
+        '["foo-1.0.drv"]\ncomment = "plain"\n\n[["foo-1.0"]]\ncomment = "array"\n',
+    ],
+)
+def test_toml_table_and_array_of_tables_mixed_after_drv_strip(content):
+    with pytest.raises(RuntimeError, match="table and array of tables"):
+        Whitelist.load(io.StringIO(content))
+
+
+@pytest.mark.parametrize("name", ["7zip", "0ad-0.0.26", "foo_bar", "foo-"])
+@pytest.mark.parametrize("array", [False, True])
+def test_toml_dump_bare_key_roundtrip(name, array):
+    header = f'[["{name}"]]' if array else f'["{name}"]'
+    wl = Whitelist.load(io.StringIO(f'{header}\ncve = ["CVE-2015-9019"]\n'))
+    dumped = str(wl)  # toml writes such keys unquoted
+    reloaded = Whitelist.load(io.StringIO(dumped))
+    assert [r.cve for r in reloaded[name]] == [{"CVE-2015-9019"}]
+    assert (name in reloaded.arrays) == array
+
+
+@pytest.mark.parametrize("header", ["[ 7zip]", "[[ 7zip]]", "[7zip ]", "[[7zip ]]"])
+def test_toml_bare_header_unexpected_space(header):
+    with pytest.raises(RuntimeError, match="section header must"):
+        Whitelist.load(io.StringIO(f'{header}\ncomment = "x"\n'))
 
 
 def test_toml_plain_tables_same_selector_last_wins():

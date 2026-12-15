@@ -88,7 +88,8 @@ rules apply:
   listed CVEs.
 
 * Rules given as an array of tables are not merged: they are kept next to the
-  other rules for the same header.
+  other rules for the same header. Plain rules for that header still merge with
+  each other, whatever the order of the whitelist files.
 
 ## EXAMPLES
 
