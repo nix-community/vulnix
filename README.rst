@@ -44,6 +44,11 @@ variations with lower case and underscore instead of hyphen are tried. It is
 clear that this mapping is too simplistic and needs to be improved in future
 versions.
 
+Some packages have a different name in NVD, for example ``nodejs`` is
+``node.js`` there. ``src/vulnix/products.py`` lists the NVD vendor and product
+names of such packages. These are checked in addition to the names from the
+heuristic.
+
 
 System requirements
 -------------------
