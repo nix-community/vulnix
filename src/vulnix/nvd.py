@@ -200,11 +200,14 @@ class NVD:
         except KeyError:
             return []
 
-    def affected(self, pname, version):
-        """Returns list of matching vulnerabilities."""
+    def affected(self, pname, version, vendor=None):
+        """Returns list of matching vulnerabilities.
+
+        CPEs of all vendors match unless `vendor` is given.
+        """
         res = set()
         for vuln in self.by_product(pname):
-            if vuln.match(pname, version):
+            if vuln.match(pname, version, vendor):
                 res.add(vuln)
         return res
 

@@ -5,6 +5,7 @@ import json
 import logging
 import re
 
+from .products import NVD_PRODUCTS
 from .utils import compare_versions
 
 _log = logging.getLogger(__name__)
@@ -168,7 +169,12 @@ class Derive:
                     affected_by.add(vuln)
             if affected_by:
                 # don't try further product candidates
-                return affected_by
+                break
+        # NVD can use several names for one product, so these are always checked
+        for vendor, product in NVD_PRODUCTS.get(self.pname, []):
+            for vuln in nvd.affected(product, self.version, vendor):
+                if vuln.cve_id not in patched_cves:
+                    affected_by.add(vuln)
         return affected_by
 
     R_CVE = re.compile(r"CVE-\d{4}-\d+", flags=re.IGNORECASE)

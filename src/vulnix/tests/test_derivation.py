@@ -6,7 +6,8 @@ from pathlib import Path
 import pytest
 
 from vulnix.derivation import Derive, SkipDrv, load, split_name
-from vulnix.vulnerability import Vulnerability
+from vulnix.nvd import NVD
+from vulnix.vulnerability import Node, Vulnerability
 
 V = Vulnerability
 
@@ -179,3 +180,41 @@ def test_product_candidates():
         "email-address",
         "email_address",
     ] == list(Derive(name="Email-Address-1").product_candidates())
+
+
+class FakeNVD(NVD):
+    """NVD with the given vulnerabilities, without a database."""
+
+    def __init__(self, *vulns):
+        # pylint: disable=super-init-not-called
+        self.vulns = vulns
+
+    def by_product(self, product):
+        return [v for v in self.vulns if any(n.product == product for n in v.nodes)]
+
+
+def test_check_uses_nvd_product_name():
+    nvd = FakeNVD(V("CVE-2025-0001", [Node("nodejs", "node.js", ["<24.12.0"])]))
+    assert {V("CVE-2025-0001")} == Derive(name="nodejs-slim-24.11.0").check(nvd)
+    assert set() == Derive(name="nodejs-slim-24.12.0").check(nvd)
+
+
+def test_check_nvd_product_name_needs_vendor():
+    nvd = FakeNVD(V("CVE-2021-32050", [Node("mongodb", "node.js", ["<5.8.0"])]))
+    assert set() == Derive(name="nodejs-slim-5.0.0").check(nvd)
+
+
+def test_check_nvd_product_name_in_addition_to_package_name():
+    nvd = FakeNVD(
+        V("CVE-2023-0493", [Node("btcpayserver", "btcpay_server", ["<1.7.5"])]),
+        V("CVE-2023-0747", [Node("btcpayserver", "btcpayserver", ["<1.7.6"])]),
+    )
+    assert {V("CVE-2023-0493"), V("CVE-2023-0747")} == Derive(
+        name="btcpayserver-1.7.0"
+    ).check(nvd)
+
+
+def test_check_nvd_product_name_ignores_patched_cves():
+    nvd = FakeNVD(V("CVE-2025-0001", [Node("python", "python", ["<3.14.1"])]))
+    d = Derive(name="python3-3.14.0", patches="/nix/store/abc-CVE-2025-0001.patch")
+    assert set() == d.check(nvd)
